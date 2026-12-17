@@ -61,6 +61,7 @@ export async function GET(req: NextRequest) {
     const url = new URL(req.url)
     const from = parseHawaiiBoundary(url.searchParams.get("from"))
     const to = parseHawaiiBoundary(url.searchParams.get("to"))
+    const includeAll = url.searchParams.get("all") === "true"
     const dateFilter = [
       from ? gte(messageFeedback.createdAt, from) : undefined,
       to ? lte(messageFeedback.createdAt, to) : undefined,
@@ -76,16 +77,18 @@ export async function GET(req: NextRequest) {
       .from(messageFeedback)
       .where(scoped)
 
-    const recentWhere = scoped
-      ? and(eq(messageFeedback.feedback, "not-helpful"), scoped)
-      : eq(messageFeedback.feedback, "not-helpful")
+    const recentWhere = includeAll
+      ? scoped
+      : scoped
+        ? and(eq(messageFeedback.feedback, "not-helpful"), scoped)
+        : eq(messageFeedback.feedback, "not-helpful")
 
     const recent = await db
       .select()
       .from(messageFeedback)
       .where(recentWhere)
       .orderBy(desc(messageFeedback.createdAt))
-      .limit(scoped ? 500 : 20)
+      .limit(includeAll ? 2000 : scoped ? 500 : 20)
 
     const helpfulConvIds = await db
       .selectDistinct({ conversationId: messageFeedback.conversationId })

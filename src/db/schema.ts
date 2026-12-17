@@ -59,6 +59,7 @@ export const conversations = pgTable("conversations", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   deletedAt: timestamp("deleted_at"),
+  flagged: boolean("flagged").default(false).notNull(),
 })
 
 // chat_messages — individual turns in a conversation
@@ -128,8 +129,28 @@ export const typingStates = pgTable("typing_states", {
   studentDraft: text("student_draft").default("").notNull(),
 })
 
+// admin_activity_log — audit trail of admin actions in the console
+export const adminActivityLog = pgTable("admin_activity_log", {
+  id: text("id").primaryKey(),
+  adminName: text("admin_name").notNull(),
+  action: text("action").$type<
+    | "delete_conversation"
+    | "restore_conversation"
+    | "permanent_delete_conversation"
+    | "delete_support_request"
+    | "mark_support_done"
+    | "reply_support_request"
+  >().notNull(),
+  targetType: text("target_type").$type<"conversation" | "support_request">().notNull(),
+  targetId: text("target_id").notNull(),
+  detail: text("detail"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+})
+
 export type MessageFeedback = typeof messageFeedback.$inferSelect
 export type NewMessageFeedback = typeof messageFeedback.$inferInsert
+export type AdminActivityLog = typeof adminActivityLog.$inferSelect
+export type NewAdminActivityLog = typeof adminActivityLog.$inferInsert
 
 export type Page = typeof pages.$inferSelect
 export type NewPage = typeof pages.$inferInsert

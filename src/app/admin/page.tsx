@@ -36,6 +36,7 @@ type ChatHistoryEntry = {
   id: string
   conversationId: string
   conversationTitle: string
+  flagged: boolean
   question: string
   questionAt: string
   answer: string
@@ -46,7 +47,17 @@ type ChatHistoryEntry = {
   sources: string[]
 }
 
-type Filter = "overview" | "pending" | "answered" | "all" | "trash" | "history" | "analytics"
+type Filter = "overview" | "pending" | "answered" | "all" | "trash" | "history" | "analytics" | "activity"
+
+type ActivityLogEntry = {
+  id: string
+  adminName: string
+  action: string
+  targetType: "conversation" | "support_request"
+  targetId: string
+  detail: string | null
+  createdAt: string
+}
 
 type ConfidenceFilter = "all" | "high" | "low"
 type TypeFilter = "all" | "bot-only" | "escalated"
@@ -100,6 +111,21 @@ const OVERVIEW_FILTER = {
   id: "overview" as const,
   label: "Overview",
   description: "At-a-glance summary of conversations and usage trends",
+}
+
+const ACTIVITY_FILTER = {
+  id: "activity" as const,
+  label: "Activity Log",
+  description: "Audit trail of admin actions in the console",
+}
+
+const ACTIVITY_ACTION_LABELS: Record<string, string> = {
+  delete_conversation: "Deleted conversation",
+  restore_conversation: "Restored conversation",
+  permanent_delete_conversation: "Permanently deleted conversation",
+  delete_support_request: "Deleted support request",
+  mark_support_done: "Marked support request done",
+  reply_support_request: "Replied to support request",
 }
 
 
@@ -157,6 +183,24 @@ function formatListTimestamp(value: string) {
   })
 }
 
+function csvCell(value: string | number) {
+  const str = String(value)
+  return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str
+}
+
+function downloadCsv(filename: string, header: string[], rows: (string | number)[][]) {
+  const csv = [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n")
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
+
 function formatDayLabel(value: string) {
   const date = new Date(value)
   const today = new Date()
@@ -190,10 +234,14 @@ function deletedCategory(request: SupportRequest) {
 }
 
 
-const VALID_FILTERS: Filter[] = ["overview", "trash", "history", "analytics"]
+const VALID_FILTERS: Filter[] = ["overview", "trash", "history", "analytics", "activity"]
+
+const DEFAULT_ADMIN_NAME = "Financial Aid Advisor"
 
 function AdminConsolePageInner() {
-  const adminName = "Financial Aid Advisor"
+  const [adminName, setAdminName] = useState(DEFAULT_ADMIN_NAME)
+  const [nameModalOpen, setNameModalOpen] = useState(false)
+  const [nameModalDraft, setNameModalDraft] = useState("")
   const router = useRouter()
   const searchParams = useSearchParams()
 
@@ -235,6 +283,7 @@ function AdminConsolePageInner() {
   const [activeTopicFilter, setActiveTopicFilter] = useState<{ label: string; keywords: string[] } | null>(null)
   const [activeDateFilter, setActiveDateFilter] = useState<string | null>(null)
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all")
+  const [showFlaggedOnly, setShowFlaggedOnly] = useState(false)
   const [historyFiltersOpen, setHistoryFiltersOpen] = useState(false)
   const [selectedHistoryConversationId, setSelectedHistoryConversationId] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -290,16 +339,36 @@ function AdminConsolePageInner() {
   const [deletedConversations, setDeletedConversations] = useState<DeletedConversation[]>([])
   const [deletedConvsLoading, setDeletedConvsLoading] = useState(false)
   const [deletingConvId, setDeletingConvId] = useState<string | null>(null)
+  const [flaggingId, setFlaggingId] = useState<string | null>(null)
   const [restoringConvId, setRestoringConvId] = useState<string | null>(null)
   const [permanentDeletingConvId, setPermanentDeletingConvId] = useState<string | null>(null)
   const [expandedTrashConvId, setExpandedTrashConvId] = useState<string | null>(null)
   const [trashConvMessages, setTrashConvMessages] = useState<Record<string, Array<{ id: number; role: string; content: string; createdAt: string }>>>({})
   const [loadingTrashConvId, setLoadingTrashConvId] = useState<string | null>(null)
+  const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>([])
+  const [activityLogLoading, setActivityLogLoading] = useState(false)
 
   useEffect(() => {
     const stored = localStorage.getItem("admin-dark-mode")
     if (stored === "false") setDarkMode(false)
   }, [])
+
+  useEffect(() => {
+    const stored = localStorage.getItem("admin-name")
+    if (stored && stored.trim()) {
+      setAdminName(stored.trim())
+    } else {
+      setNameModalOpen(true)
+    }
+  }, [])
+
+  function saveAdminName() {
+    const trimmed = nameModalDraft.trim()
+    if (!trimmed) return
+    localStorage.setItem("admin-name", trimmed)
+    setAdminName(trimmed)
+    setNameModalOpen(false)
+  }
 
   function toggleDarkMode() {
     setDarkMode((prev) => {
@@ -391,6 +460,23 @@ function AdminConsolePageInner() {
     if (filter === "trash") fetchDeletedConversations()
   }, [filter, fetchDeletedConversations])
 
+  const fetchActivityLog = useCallback(async () => {
+    setActivityLogLoading(true)
+    try {
+      const res = await fetch("/api/admin/activity-log")
+      if (res.ok) {
+        const data = await res.json()
+        setActivityLog(data.log ?? [])
+      }
+    } catch {} finally {
+      setActivityLogLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (filter === "activity") fetchActivityLog()
+  }, [filter, fetchActivityLog])
+
   // Fetches the "Chatbot Response Feedback" panel scoped to whichever year or
   // month is currently selected in the Analytics tab, instead of all-time.
   const fetchAnalyticsFeedback = useCallback(async () => {
@@ -426,6 +512,43 @@ function AdminConsolePageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fetchFeedbackStatsForRange is a stable helper, not a reactive dep
   }, [analyticsView, analyticsYear, selectedAnalyticsMonth])
 
+  async function exportFeedbackCsv() {
+    let from: string
+    let to: string
+    let periodLabel: string
+    if (analyticsView === "yearly") {
+      from = `${analyticsYear}-01-01T00:00:00`
+      to = `${analyticsYear}-12-31T23:59:59`
+      periodLabel = String(analyticsYear)
+    } else {
+      if (!selectedAnalyticsMonth) return
+      const [y, m] = selectedAnalyticsMonth.split("-").map(Number)
+      const lastDay = new Date(y, m, 0).getDate()
+      from = `${selectedAnalyticsMonth}-01T00:00:00`
+      to = `${selectedAnalyticsMonth}-${String(lastDay).padStart(2, "0")}T23:59:59`
+      periodLabel = selectedAnalyticsMonth
+    }
+
+    type FeedbackRow = { question: string; answer: string; feedback: "helpful" | "not-helpful"; reason: string | null; comment: string | null; createdAt: string }
+    try {
+      const res = await fetch(`/api/feedback?all=true&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)
+      if (!res.ok) return
+      const data: { recent: FeedbackRow[] } = await res.json()
+      downloadCsv(
+        `feedback-${periodLabel}.csv`,
+        ["Date", "Question", "Answer", "Feedback", "Reason", "Comment"],
+        data.recent.map((row) => [
+          formatListTimestamp(row.createdAt),
+          row.question,
+          row.answer,
+          row.feedback,
+          row.reason ?? "",
+          row.comment ?? "",
+        ])
+      )
+    } catch {}
+  }
+
   const handleManualRefresh = useCallback(async () => {
     setManualRefreshing(true)
     try {
@@ -433,13 +556,15 @@ function AdminConsolePageInner() {
         await Promise.all([fetchAnalytics(analyticsYear), fetchAnalyticsFeedback()])
       } else if (filter === "trash") {
         await fetchDeletedConversations()
+      } else if (filter === "activity") {
+        await fetchActivityLog()
       } else {
         await Promise.all([fetchRequests(), fetchChatHistory(), fetchFeedbackStats()])
       }
     } finally {
       setManualRefreshing(false)
     }
-  }, [filter, analyticsYear, fetchAnalytics, fetchAnalyticsFeedback, fetchDeletedConversations, fetchRequests, fetchChatHistory, fetchFeedbackStats])
+  }, [filter, analyticsYear, fetchAnalytics, fetchAnalyticsFeedback, fetchDeletedConversations, fetchActivityLog, fetchRequests, fetchChatHistory, fetchFeedbackStats])
 
   const toggleTrashConvMessages = useCallback(async (convId: string) => {
     if (expandedTrashConvId === convId) {
@@ -460,6 +585,36 @@ function AdminConsolePageInner() {
     }
   }, [expandedTrashConvId, trashConvMessages])
 
+  type ActivityAction =
+    | "delete_conversation"
+    | "restore_conversation"
+    | "permanent_delete_conversation"
+    | "delete_support_request"
+    | "mark_support_done"
+    | "reply_support_request"
+
+  function logActivity(action: ActivityAction, targetType: "conversation" | "support_request", targetId: string, detail?: string) {
+    fetch("/api/admin/activity-log", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adminName, action, targetType, targetId, detail }),
+    }).catch(() => undefined)
+  }
+
+  async function toggleFlag(id: string, nextFlagged: boolean) {
+    setFlaggingId(id)
+    try {
+      const res = await fetch(`/api/admin/conversations/${id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: nextFlagged ? "flag" : "unflag" }),
+      })
+      if (res.ok) await fetchChatHistory()
+    } finally {
+      setFlaggingId(null)
+    }
+  }
+
   async function deleteConversation(id: string) {
     setDeletingConvId(id)
     try {
@@ -469,6 +624,7 @@ function AdminConsolePageInner() {
         body: JSON.stringify({ action: "delete" }),
       })
       if (res.ok) {
+        logActivity("delete_conversation", "conversation", id)
         await fetchChatHistory()
         await fetchDeletedConversations()
       }
@@ -486,6 +642,7 @@ function AdminConsolePageInner() {
         body: JSON.stringify({ action: "restore" }),
       })
       if (res.ok) {
+        logActivity("restore_conversation", "conversation", id)
         await fetchChatHistory()
         await fetchDeletedConversations()
       }
@@ -499,7 +656,10 @@ function AdminConsolePageInner() {
     setPermanentDeletingConvId(id)
     try {
       const res = await fetch(`/api/admin/conversations/${id}`, { method: "DELETE" })
-      if (res.ok) await fetchDeletedConversations()
+      if (res.ok) {
+        logActivity("permanent_delete_conversation", "conversation", id)
+        await fetchDeletedConversations()
+      }
     } finally {
       setPermanentDeletingConvId(null)
     }
@@ -697,6 +857,7 @@ function AdminConsolePageInner() {
           total: entries.length,
           agentNames,
           hasLiveSupport: agentReplies.length > 0,
+          flagged: latestEntry.flagged,
         }
       })
       .sort((a, b) => new Date(b.latestAt).getTime() - new Date(a.latestAt).getTime())
@@ -713,8 +874,9 @@ function AdminConsolePageInner() {
       const ids = new Set(feedbackStats?.notHelpfulConvIds ?? [])
       result = result.filter((c) => ids.has(c.conversationId))
     }
+    if (showFlaggedOnly) result = result.filter((c) => c.flagged)
     return result
-  }, [historyConversations, typeFilter, feedbackFilter, feedbackStats])
+  }, [historyConversations, typeFilter, feedbackFilter, feedbackStats, showFlaggedOnly])
 
   const filteredQuestionsCount = useMemo(() =>
     filteredHistoryConversations.reduce((sum, c) => sum + c.total, 0),
@@ -727,8 +889,9 @@ function AdminConsolePageInner() {
       typeFilter !== "all",
       historyGroupBy !== "day",
       feedbackFilter !== null,
+      showFlaggedOnly,
     ].filter(Boolean).length
-  }, [confidenceFilter, typeFilter, historyGroupBy, feedbackFilter])
+  }, [confidenceFilter, typeFilter, historyGroupBy, feedbackFilter, showFlaggedOnly])
 
   const selectedHistoryConversation = useMemo(() => {
     return filteredHistoryConversations.find((conversation) => conversation.conversationId === selectedHistoryConversationId)
@@ -766,11 +929,14 @@ function AdminConsolePageInner() {
         ? HISTORY_FILTER
         : filter === "analytics"
           ? ANALYTICS_FILTER
-          : FILTER_OPTIONS.find((option) => option.id === filter) ?? FILTER_OPTIONS[0]
+          : filter === "activity"
+            ? ACTIVITY_FILTER
+            : FILTER_OPTIONS.find((option) => option.id === filter) ?? FILTER_OPTIONS[0]
   const isOverviewView = filter === "overview"
   const isTrashView = filter === "trash"
   const isHistoryView = filter === "history"
   const isAnalyticsView = filter === "analytics"
+  const isActivityView = filter === "activity"
 
   // Hawaii is UTC-10 and never observes DST
   function toHawaiiDateString(utcStr: string): string {
@@ -931,6 +1097,7 @@ function AdminConsolePageInner() {
       })
 
       if (!res.ok) throw new Error(`Reply failed: ${res.status}`)
+      logActivity("reply_support_request", "support_request", requestId, content.slice(0, 140))
       await updateAdminTyping(requestId, false)
       adminTypingRefs.current[requestId] = false
       setReplies((prev) => ({ ...prev, [requestId]: "" }))
@@ -987,6 +1154,7 @@ function AdminConsolePageInner() {
       })
 
       if (!res.ok) throw new Error(`Complete failed: ${res.status}`)
+      logActivity("mark_support_done", "support_request", requestId)
       await fetchRequests()
     } catch {
       setError("Could not mark the request as done.")
@@ -1013,6 +1181,7 @@ function AdminConsolePageInner() {
       })
 
       if (!res.ok) throw new Error(`Delete failed: ${res.status}`)
+      logActivity("delete_support_request", "support_request", requestId, label)
       await fetchRequests()
     } catch {
       setError("Could not delete the request.")
@@ -1265,6 +1434,33 @@ function AdminConsolePageInner() {
 
   return (
     <main data-admin-theme={darkMode ? "dark" : "light"} className="min-h-screen bg-ad-bg text-ad-text">
+      {nameModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 px-4">
+          <div className="w-full max-w-sm rounded-xl border border-white/7 bg-ad-surface p-5 shadow-xl">
+            <h3 className="text-sm font-bold text-ad-text">Who's using the console?</h3>
+            <p className="mt-1 text-xs text-ad-muted">
+              Your name is attached to replies and shown in the Activity Log. It's remembered on this device.
+            </p>
+            <input
+              type="text"
+              autoFocus
+              value={nameModalDraft}
+              onChange={(e) => setNameModalDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") saveAdminName() }}
+              placeholder="Your name"
+              className="mt-3 w-full rounded-lg border border-white/10 bg-ad-raised px-3 py-2 text-sm text-ad-text outline-none focus:border-[#9E1B34]"
+            />
+            <button
+              type="button"
+              onClick={saveAdminName}
+              disabled={!nameModalDraft.trim()}
+              className="mt-3 w-full rounded-lg bg-[#9E1B34] px-3 py-2 text-sm font-semibold text-white transition hover:bg-[#7d1428] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Continue
+            </button>
+          </div>
+        </div>
+      )}
       {sidebarOpen && (
         <button
           type="button"
@@ -1350,6 +1546,12 @@ function AdminConsolePageInner() {
                 active: filter === "pending" || filter === "answered" || filter === "all",
                 onClick: () => navigateTo("pending"),
                 icon: <path fillRule="evenodd" d="M2 5.75A2.75 2.75 0 0 1 4.75 3h10.5A2.75 2.75 0 0 1 18 5.75v8.5A2.75 2.75 0 0 1 15.25 17H4.75A2.75 2.75 0 0 1 2 14.25v-8.5Zm2.75-1.25c-.69 0-1.25.56-1.25 1.25v1h13v-1c0-.69-.56-1.25-1.25-1.25H4.75Zm11.75 3.75h-13v6c0 .69.56 1.25 1.25 1.25h10.5c.69 0 1.25-.56 1.25-1.25v-6Z" clipRule="evenodd" />,
+              },
+              {
+                label: "Activity Log",
+                active: isActivityView,
+                onClick: () => navigateTo("activity"),
+                icon: <path fillRule="evenodd" d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm.75-11.25a.75.75 0 0 0-1.5 0v4.5c0 .27.136.523.362.671l3 2a.75.75 0 0 0 .832-1.248l-2.694-1.796V6.75Z" clipRule="evenodd" />,
               },
             ].map((item) => {
               const isDisabled = "disabled" in item && item.disabled
@@ -1462,7 +1664,7 @@ function AdminConsolePageInner() {
               )}
               <div className="min-w-0 flex-1">
                 <h2 className="truncate text-xl font-bold text-ad-text md:text-2xl">
-                  {isOverviewView ? "Overview" : isHistoryView ? "Chat History" : isAnalyticsView ? "Analytics" : isTrashView ? "Trash Bin" : "Live Support"}
+                  {isOverviewView ? "Overview" : isHistoryView ? "Chat History" : isAnalyticsView ? "Analytics" : isTrashView ? "Trash Bin" : isActivityView ? "Activity Log" : "Live Support"}
                 </h2>
                 <p className="mt-1 text-sm text-[#787878]">{activeFilter.description}</p>
               </div>
@@ -1498,45 +1700,64 @@ function AdminConsolePageInner() {
 
               <div className="hidden rounded-lg border border-white/7 bg-ad-surface px-3 py-2 text-right shadow-sm sm:block">
                 <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-ad-dim">
-                  {isOverviewView ? "Chats" : isHistoryView ? "Questions" : isAnalyticsView ? "Questions" : isTrashView ? "Deleted" : "Visible"}
+                  {isOverviewView ? "Chats" : isHistoryView ? "Questions" : isAnalyticsView ? "Questions" : isTrashView ? "Deleted" : isActivityView ? "Actions" : "Visible"}
                 </p>
                 <p className="text-lg font-bold text-[#9E1B34]">
-                  {isOverviewView ? historyCounts.conversations : isHistoryView ? filteredQuestionsCount : isAnalyticsView ? (analyticsData?.totals.questions ?? "—") : isTrashView ? deletedConversations.length : visibleRequests.length}
+                  {isOverviewView ? historyCounts.conversations : isHistoryView ? filteredQuestionsCount : isAnalyticsView ? (analyticsData?.totals.questions ?? "—") : isTrashView ? deletedConversations.length : isActivityView ? activityLog.length : visibleRequests.length}
                 </p>
               </div>
             </div>
           </header>
 
           <div className={`relative mx-auto px-4 py-6 md:px-6 ${isHistoryView ? "max-w-none" : "max-w-6xl"}`}>
-            {!isHistoryView && !isAnalyticsView && !isTrashView && !isOverviewView && (
-              <div className="mb-5 flex gap-2">
-                {([
-                  { id: "pending" as const, label: "Pending", count: counts.pending },
-                  { id: "answered" as const, label: "Answered", count: counts.answered },
-                  { id: "all" as const, label: "All Requests", count: counts.all },
-                ] as const).map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => navigateTo(option.id)}
-                    className={`flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold transition ${
-                      filter === option.id
-                        ? "bg-[#9E1B34] text-white shadow-sm"
-                        : "border border-white/7 bg-ad-surface text-ad-muted hover:bg-white/6 hover:text-white"
-                    }`}
-                  >
-                    {option.label}
-                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                      filter === option.id ? "bg-white/20 text-white" : "bg-white/8 text-[#787878]"
-                    }`}>
-                      {option.count}
-                    </span>
-                  </button>
-                ))}
+            {!isHistoryView && !isAnalyticsView && !isTrashView && !isOverviewView && !isActivityView && (
+              <div className="mb-5 flex items-center justify-between gap-2">
+                <div className="flex gap-2">
+                  {([
+                    { id: "pending" as const, label: "Pending", count: counts.pending },
+                    { id: "answered" as const, label: "Answered", count: counts.answered },
+                    { id: "all" as const, label: "All Requests", count: counts.all },
+                  ] as const).map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() => navigateTo(option.id)}
+                      className={`flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold transition ${
+                        filter === option.id
+                          ? "bg-[#9E1B34] text-white shadow-sm"
+                          : "border border-white/7 bg-ad-surface text-ad-muted hover:bg-white/6 hover:text-white"
+                      }`}
+                    >
+                      {option.label}
+                      <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                        filter === option.id ? "bg-white/20 text-white" : "bg-white/8 text-[#787878]"
+                      }`}>
+                        {option.count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => downloadCsv(
+                    `support-requests-${filter}-${new Date().toISOString().slice(0, 10)}.csv`,
+                    ["Date", "Status", "Question", "Assigned Agent", "Reply Count"],
+                    visibleRequests.map((r) => [
+                      formatListTimestamp(r.createdAt),
+                      statusLabel(r.status),
+                      r.latestQuestion || r.userMessage,
+                      r.assignedAgentName ?? "",
+                      r.adminMessages.length,
+                    ])
+                  )}
+                  className="shrink-0 rounded-full border border-white/7 bg-ad-surface px-4 py-1.5 text-sm font-semibold text-ad-muted transition hover:bg-white/6 hover:text-white"
+                >
+                  Export CSV
+                </button>
               </div>
             )}
 
-            {!isHistoryView && !isAnalyticsView && !isOverviewView && (
+            {!isHistoryView && !isAnalyticsView && !isOverviewView && !isActivityView && (
               <div className="mb-6 flex items-start gap-3 rounded-lg border border-white/7 bg-ad-raised px-6 py-5">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="mt-0.5 h-4 w-4 shrink-0 text-ad-dim">
                   <path fillRule="evenodd" d="M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-7-4a1 1 0 1 1-2 0 1 1 0 0 1 2 0ZM9 9a.75.75 0 0 0 0 1.5h.253a.25.25 0 0 1 .244.304l-.459 2.066A1.75 1.75 0 0 0 10.747 15H11a.75.75 0 0 0 0-1.5h-.253a.25.25 0 0 1-.244-.304l.459-2.066A1.75 1.75 0 0 0 9.253 9H9Z" clipRule="evenodd" />
@@ -2020,6 +2241,18 @@ function AdminConsolePageInner() {
                         </button>
                       )
                     )}
+                    {analyticsData && (analyticsView === "yearly" || selectedAnalyticsMonth) && (
+                      <button
+                        type="button"
+                        onClick={exportFeedbackCsv}
+                        className="flex items-center gap-2 rounded-lg border border-white/7 bg-ad-surface px-4 py-2 text-sm font-semibold text-ad-muted transition hover:bg-ad-raised"
+                      >
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                          <path fillRule="evenodd" d="M10 2a.75.75 0 0 1 .75.75v8.69l2.22-2.22a.75.75 0 1 1 1.06 1.06l-3.5 3.5a.75.75 0 0 1-1.06 0l-3.5-3.5a.75.75 0 1 1 1.06-1.06l2.22 2.22V2.75A.75.75 0 0 1 10 2ZM4.5 14.75a.75.75 0 0 0-1.5 0v1.5A2.75 2.75 0 0 0 5.75 19h8.5A2.75 2.75 0 0 0 17 16.25v-1.5a.75.75 0 0 0-1.5 0v1.5c0 .69-.56 1.25-1.25 1.25h-8.5c-.69 0-1.25-.56-1.25-1.25v-1.5Z" clipRule="evenodd" />
+                        </svg>
+                        Export Feedback CSV
+                      </button>
+                    )}
                   </div>
 
                   {analyticsLoading ? (
@@ -2309,9 +2542,30 @@ function AdminConsolePageInner() {
                           </p>
                           <h3 className="mt-1 text-lg font-bold text-ad-text">{filteredHistoryConversations.length} conversations</h3>
                         </div>
-                        <span className="rounded-lg border border-white/10 bg-ad-raised px-2.5 py-1 text-xs font-bold text-ad-muted">
-                          {filteredQuestionsCount} questions
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-lg border border-white/10 bg-ad-raised px-2.5 py-1 text-xs font-bold text-ad-muted">
+                            {filteredQuestionsCount} questions
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => downloadCsv(
+                              `chat-history-${new Date().toISOString().slice(0, 10)}.csv`,
+                              ["Date", "Title", "Question", "Answer", "Confidence", "Mode", "Flagged"],
+                              filteredHistoryConversations.flatMap((c) => c.entries.map((entry) => [
+                                formatListTimestamp(entry.questionAt),
+                                c.title,
+                                entry.question,
+                                entry.answer,
+                                entry.confidence ?? "",
+                                entry.mode ?? "",
+                                entry.flagged ? "Yes" : "No",
+                              ]))
+                            )}
+                            className="rounded-lg border border-white/10 bg-ad-raised px-2.5 py-1 text-xs font-bold text-ad-muted transition hover:bg-white/8 hover:text-ad-text"
+                          >
+                            Export CSV
+                          </button>
+                        </div>
                       </div>
                       <div className="relative mt-4">
                         {(activeTopicFilter || activeDateFilter || feedbackFilter) && (
@@ -2395,6 +2649,7 @@ function AdminConsolePageInner() {
                                   setHistoryGroupBy("day")
                                   setHistorySearch("")
                                   setFeedbackFilter(null)
+                                  setShowFlaggedOnly(false)
                                 }}
                                 className="rounded-md border border-white/7 bg-ad-raised px-3 py-1.5 text-xs font-semibold text-[#787878] transition hover:bg-white/8"
                               >
@@ -2448,6 +2703,24 @@ function AdminConsolePageInner() {
                                     </button>
                                   ))}
                                 </div>
+                              </div>
+
+                              <div>
+                                <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-ad-dim">Flag</p>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowFlaggedOnly((v) => !v)}
+                                  className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                                    showFlaggedOnly
+                                      ? "border-amber-400/60 bg-amber-500/15 text-amber-400"
+                                      : "border-white/7 bg-ad-surface text-ad-muted hover:bg-ad-raised"
+                                  }`}
+                                >
+                                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-3 w-3">
+                                    <path fillRule="evenodd" d="M10.868 2.884c-.321-.772-1.415-.772-1.736 0l-1.83 4.401-4.753.381c-.833.067-1.171 1.107-.536 1.651l3.62 3.102-1.106 4.637c-.194.813.691 1.456 1.405 1.02L10 15.591l4.069 2.485c.713.436 1.598-.207 1.404-1.02l-1.106-4.637 3.62-3.102c.635-.544.297-1.584-.536-1.65l-4.752-.382-1.831-4.401Z" clipRule="evenodd" />
+                                  </svg>
+                                  Flagged only
+                                </button>
                               </div>
                             </div>
                           </div>
@@ -2508,6 +2781,11 @@ function AdminConsolePageInner() {
                                       )}
                                     </div>
                                     <div className="flex shrink-0 flex-col items-end gap-2">
+                                      {conversation.flagged && (
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-3.5 w-3.5 text-amber-400" aria-label="Flagged">
+                                          <path fillRule="evenodd" d="M10.868 2.884c-.321-.772-1.415-.772-1.736 0l-1.83 4.401-4.753.381c-.833.067-1.171 1.107-.536 1.651l3.62 3.102-1.106 4.637c-.194.813.691 1.456 1.405 1.02L10 15.591l4.069 2.485c.713.436 1.598-.207 1.404-1.02l-1.106-4.637 3.62-3.102c.635-.544.297-1.584-.536-1.65l-4.752-.382-1.831-4.401Z" clipRule="evenodd" />
+                                        </svg>
+                                      )}
                                       <span className="rounded-full bg-white/8 px-2 py-1 text-[10px] font-bold text-ad-muted">
                                         {conversation.total} Q
                                       </span>
@@ -2531,9 +2809,22 @@ function AdminConsolePageInner() {
                                 <div className="hidden border-t border-white/5 group-hover/conv:flex">
                                   <button
                                     type="button"
+                                    onClick={() => toggleFlag(conversation.conversationId, !conversation.flagged)}
+                                    disabled={flaggingId === conversation.conversationId}
+                                    className={`flex flex-1 items-center justify-center gap-1.5 border-r border-white/5 px-4 py-2 text-[11px] font-medium transition disabled:opacity-50 ${
+                                      conversation.flagged ? "text-amber-400 hover:bg-amber-500/10" : "text-ad-muted hover:bg-amber-500/10 hover:text-amber-400"
+                                    }`}
+                                  >
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-3 w-3">
+                                      <path fillRule="evenodd" d="M10.868 2.884c-.321-.772-1.415-.772-1.736 0l-1.83 4.401-4.753.381c-.833.067-1.171 1.107-.536 1.651l3.62 3.102-1.106 4.637c-.194.813.691 1.456 1.405 1.02L10 15.591l4.069 2.485c.713.436 1.598-.207 1.404-1.02l-1.106-4.637 3.62-3.102c.635-.544.297-1.584-.536-1.65l-4.752-.382-1.831-4.401Z" clipRule="evenodd" />
+                                    </svg>
+                                    {flaggingId === conversation.conversationId ? "…" : conversation.flagged ? "Unflag" : "Flag"}
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => deleteConversation(conversation.conversationId)}
                                     disabled={deletingConvId === conversation.conversationId}
-                                    className="flex w-full items-center justify-center gap-1.5 rounded-b-lg px-4 py-2 text-[11px] font-medium text-ad-muted transition hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50"
+                                    className="flex flex-1 items-center justify-center gap-1.5 rounded-br-lg px-4 py-2 text-[11px] font-medium text-ad-muted transition hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50"
                                   >
                                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="h-3 w-3">
                                       <path fillRule="evenodd" d="M5 3.25V4H2.75a.75.75 0 0 0 0 1.5h.3l.815 8.15A1.5 1.5 0 0 0 5.357 15h5.285a1.5 1.5 0 0 0 1.493-1.35l.815-8.15h.3a.75.75 0 0 0 0-1.5H11v-.75A2.25 2.25 0 0 0 8.75 1h-1.5A2.25 2.25 0 0 0 5 3.25Zm2.25-.75a.75.75 0 0 0-.75.75V4h3v-.75a.75.75 0 0 0-.75-.75h-1.5ZM6.05 6a.75.75 0 0 1 .787.713l.275 5.5a.75.75 0 0 1-1.498.075l-.275-5.5A.75.75 0 0 1 6.05 6Zm3.9 0a.75.75 0 0 1 .712.787l-.275 5.5a.75.75 0 0 1-1.498-.075l.275-5.5a.75.75 0 0 1 .786-.712Z" clipRule="evenodd" />
@@ -2683,7 +2974,45 @@ function AdminConsolePageInner() {
                 </div>
                   )}
               </div>
-            ) : isTrashView ? null : visibleRequests.length === 0 ? (
+            ) : isTrashView ? null : isActivityView ? (
+              activityLogLoading ? (
+                <div className="rounded-lg border border-white/7 bg-ad-surface py-16 text-center text-sm text-ad-dim">
+                  Loading activity log...
+                </div>
+              ) : activityLog.length === 0 ? (
+                <div className="flex flex-col items-center justify-center rounded-lg border border-white/7 bg-ad-surface py-20 text-center">
+                  <p className="text-base font-semibold text-[#c4c4c4]">No activity yet</p>
+                  <p className="mt-1 text-sm text-ad-dim">Admin actions like deletes, restores, and replies will show up here.</p>
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-lg border border-white/7 bg-ad-surface shadow-sm">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-white/7 bg-ad-raised text-[10px] font-bold uppercase tracking-wider text-ad-dim">
+                          <th className="px-5 py-3">Timestamp</th>
+                          <th className="px-5 py-3">Admin</th>
+                          <th className="px-5 py-3">Action</th>
+                          <th className="px-5 py-3">Target</th>
+                          <th className="px-5 py-3">Detail</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {activityLog.map((entry) => (
+                          <tr key={entry.id} className="border-b border-white/5 last:border-0">
+                            <td className="whitespace-nowrap px-5 py-3 text-xs text-ad-muted">{formatListTimestamp(entry.createdAt)}</td>
+                            <td className="px-5 py-3 text-xs font-semibold text-ad-text">{entry.adminName}</td>
+                            <td className="px-5 py-3 text-xs text-ad-muted">{ACTIVITY_ACTION_LABELS[entry.action] ?? entry.action}</td>
+                            <td className="whitespace-nowrap px-5 py-3 text-xs text-ad-dim">{entry.targetType} · {entry.targetId.slice(0, 8)}</td>
+                            <td className="px-5 py-3 text-xs text-ad-dim">{entry.detail ?? "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )
+            ) : visibleRequests.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-lg border border-white/7 bg-ad-surface py-20 text-center">
                 <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white/8">
                   {isTrashView ? (
@@ -3035,7 +3364,7 @@ function AdminConsolePageInner() {
               </div>
             )}
 
-            {!isHistoryView && !isAnalyticsView && !isTrashView && !isOverviewView && (
+            {!isHistoryView && !isAnalyticsView && !isTrashView && !isOverviewView && !isActivityView && (
               <div className="absolute inset-0 z-10 flex items-center justify-center bg-ad-bg/75 backdrop-blur-[2px]">
                 <div className="flex flex-col items-center gap-3 rounded-xl border border-white/7 bg-ad-surface px-10 py-8 shadow-sm">
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-8 w-8 text-[#3e3e3e]">

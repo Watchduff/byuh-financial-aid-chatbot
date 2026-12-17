@@ -1,10 +1,15 @@
 import { isNotNull, desc, eq, sql } from "drizzle-orm"
 import { db } from "@/db/index"
 import { conversations, chatMessages } from "@/db/schema"
+import { verifyAdminAuth } from "@/lib/adminAuth"
 
 export const runtime = "nodejs"
 
 export async function GET() {
+  if (!(await verifyAdminAuth())) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 })
+  }
+
   const rows = await db
     .select({
       id: conversations.id,

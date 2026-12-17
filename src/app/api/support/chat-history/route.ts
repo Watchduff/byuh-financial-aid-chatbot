@@ -59,6 +59,7 @@ export async function GET() {
               id: `${conversation.id}-${message.id}`,
               conversationId: conversation.id,
               conversationTitle: conversation.title,
+              flagged: conversation.flagged,
               question: message.content,
               questionAt: message.createdAt,
               answer: assistantMessage?.content ?? "",
